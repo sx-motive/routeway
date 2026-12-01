@@ -25,6 +25,8 @@ Each profile forwards one or more ports on `127.0.0.1` to services reachable fro
 
 SSH profiles are stored separately in `ssh-tunnels.json` in the Routeway configuration directory. Autoconnect runs when Routeway starts; enable launch at login in Settings to also start after signing in. Proxy disconnect, cleanup and core restart do not stop SSH. Closing the window leaves tunnels in the tray; fully quitting or restarting Routeway stops them. Changes to forwarding rules stop the affected profile; reconnect to use the new settings. Stop other tunnel managers before connecting profiles that use the same local ports.
 
+By default SSH connects over your own network, independent of the proxy. Turn on “Through the Routeway server” in a profile to send that SSH connection through the VLESS server instead, in proxy and TUN mode alike. Routeway passes OpenSSH a `ProxyCommand` that runs Routeway itself as a SOCKS client of a dedicated loopback inbound on the main port + 2 (2082 by default), which always exits through the server. Such a tunnel waits until Routeway is connected, drops when the proxy disconnects and reconnects once it is back. The option replaces any `ProxyCommand` or `ProxyJump` configured for that host.
+
 Launching Routeway with `--connect` also connects routing for that launch without changing the saved auto-connect preference.
 
 ## Development

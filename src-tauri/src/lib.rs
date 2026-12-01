@@ -9,11 +9,13 @@ mod settings;
 mod singbox;
 mod startup;
 mod ssh;
+mod sshproxy;
 mod sysproxy;
 #[cfg(windows)]
 mod shutdown;
 mod tunhost;
 
+pub use sshproxy::{run as run_ssh_proxy, FLAG as SSH_PROXY_FLAG};
 pub use tunhost::{run_host as run_tun_host, HOST_FLAG as TUN_HOST_FLAG};
 
 use std::time::Duration;
@@ -531,7 +533,16 @@ pub fn run() {
         ])
         .setup(|app| {
             let ssh_path = app.path().app_config_dir()?.join("ssh-tunnels.json");
-            app.manage(ssh::SshState::load(ssh_path));
+            // Tunnels marked "through the server" wait for a running core and
+            // reach it through its dedicated SSH inbound.
+            let handle = app.handle().clone();
+            let gate: ssh::Gate = std::sync::Arc::new(move || {
+                handle
+                    .state::<CoreState>()
+                    .is_running()
+                    .then(|| settings::load(&handle).ssh_port())
+            });
+            app.manage(ssh::SshState::load(ssh_path, gate));
             app.state::<ssh::SshState>().start_auto();
             // A previous run that was killed rather than quit leaves its core
             // holding the port; clear it before anything else needs that port.

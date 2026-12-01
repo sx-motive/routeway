@@ -21,5 +21,8 @@ fn main() {
         };
         std::process::exit(code);
     }
+    if args.get(1).map(String::as_str) == Some(routeway_lib::SSH_PROXY_FLAG) {
+        std::process::exit(routeway_lib::run_ssh_proxy(&args[2..]));
+    }
     routeway_lib::run()
 }

@@ -12,11 +12,12 @@ export interface SshProfile {
   host: string;
   config_file: string;
   auto_connect: boolean;
+  via_proxy?: boolean;
   forwards: SshForward[];
 }
 export interface SshLive {
   requested: boolean;
-  phase: "connecting" | "connected" | "reconnecting" | "stopped";
+  phase: "waiting" | "connecting" | "connected" | "reconnecting" | "stopped";
   pid: number | null;
   last_error: string | null;
   log: string[];

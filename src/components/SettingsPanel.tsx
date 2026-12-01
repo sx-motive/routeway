@@ -140,11 +140,12 @@ export default function SettingsPanel({
             hint={t("settings.portHint", {
               port: settings.listen_port,
               probe: settings.listen_port + 1,
+              ssh: settings.listen_port + 2,
             })}
             control={
               <NumericInput
                 min={1025}
-                max={65534}
+                max={65533}
                 value={settings.listen_port}
                 disabled={running}
                 title={running ? t("settings.portLocked") : undefined}

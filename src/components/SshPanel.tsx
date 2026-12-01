@@ -64,7 +64,7 @@ export default function SshPanel() {
         {editing ? <div className="flex shrink-0 items-center gap-2">
           <Button size="sm" variant="outline" disabled={busy} onClick={() => { setEditing(null); setDeleting(null); }}><ArrowLeft className="h-3.5 w-3.5" />{t("ssh.back")}</Button>
           <Button type="submit" form="ssh-profile-editor" size="sm" disabled={busy}>{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}{t("ssh.save")}</Button>
-        </div> : <Button size="sm" variant="outline" disabled={busy || !snapshot || !!snapshot.error} onClick={() => setEditing({ id: crypto.randomUUID(), name: "", host: "", config_file: "", auto_connect: false, forwards: [emptyForward()] })}>
+        </div> : <Button size="sm" variant="outline" disabled={busy || !snapshot || !!snapshot.error} onClick={() => setEditing({ id: crypto.randomUUID(), name: "", host: "", config_file: "", auto_connect: false, via_proxy: false, forwards: [emptyForward()] })}>
           <Plus className="h-3.5 w-3.5" />{t("ssh.add")}
         </Button>}
       </div>
@@ -102,6 +102,7 @@ export default function SshPanel() {
           <Button type="button" size="sm" variant="outline" disabled={editing.forwards.length >= 50} onClick={() => setEditing({ ...editing, forwards: [...editing.forwards, emptyForward()] })}><Plus className="h-3.5 w-3.5" />{t("ssh.addForward")}</Button>
         </div>
         <label className="flex items-center justify-between gap-3 text-xs"><span>{t("ssh.autoConnect")}</span><Switch checked={editing.auto_connect} onCheckedChange={(on) => setEditing({ ...editing, auto_connect: on })} /></label>
+        <label className="flex items-center justify-between gap-3 text-xs"><span className="min-w-0"><span className="block">{t("ssh.viaProxy")}</span><span className="mt-0.5 block leading-relaxed text-fg-muted">{t("ssh.viaProxyHint")}</span></span><Switch aria-label={t("ssh.viaProxy")} checked={!!editing.via_proxy} onCheckedChange={(on) => setEditing({ ...editing, via_proxy: on })} /></label>
         <p className="text-xs leading-relaxed text-fg-muted">{t("ssh.saveHint")}</p>
         {snapshot?.states[editing.id]?.last_error ? <p className="break-words border-t border-border pt-2.5 text-xs text-warn">{snapshot?.states[editing.id]?.last_error}</p> : null}
         <details className="border-t border-border pt-2 text-xs text-fg-muted">
@@ -130,7 +131,7 @@ export default function SshPanel() {
           <span className={`size-2.5 shrink-0 rounded-full ${connected ? "bg-ok shadow-[0_0_10px_2px] shadow-ok/40" : requested ? "bg-warn pulse-dot" : "bg-fg-muted/40"}`} />
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-sm font-medium" title={profile.name}>{profile.name}</h2>
-            <p role="status" className="mt-0.5 text-xs text-fg-muted">{t(`ssh.${phase}`)} <span className="text-fg-muted/60">· {profile.host}</span></p>
+            <p role="status" className="mt-0.5 text-xs text-fg-muted">{t(`ssh.${phase}`)} <span className="text-fg-muted/60">· {profile.host}{profile.via_proxy ? ` · ${t("ssh.viaProxyBadge")}` : ""}</span></p>
           </div>
           <Button size="icon" variant="ghost" disabled={busy} aria-label={`${t("ssh.edit")}: ${profile.name}`} onClick={() => { setEditing(structuredClone(profile)); setDeleting(null); }}><Pencil className="h-3.5 w-3.5" /></Button>
           <Switch checked={requested} disabled={busy || !!editing} aria-label={t("ssh.toggle", { name: profile.name })} onCheckedChange={(on) => void run(() => controlSsh(profile.id, on ? "start" : "stop"))} />

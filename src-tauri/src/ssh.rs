@@ -1,4 +1,5 @@
-//! Independent OpenSSH supervisors. No shell, passwords, or proxy-core coupling.
+//! Independent OpenSSH supervisors. No shell or passwords. Only profiles marked
+//! `via_proxy` depend on the core: they wait for it and dial through its SSH inbound.
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -34,8 +35,15 @@ pub struct Profile {
     pub config_file: String,
     #[serde(default)]
     pub auto_connect: bool,
+    /// Carry the SSH connection through the Routeway server instead of the
+    /// local network. Such a tunnel waits for a running core.
+    #[serde(default)]
+    pub via_proxy: bool,
     pub forwards: Vec<Forward>,
 }
+
+/// Reports the core's SSH inbound port while the core runs, `None` otherwise.
+pub type Gate = Arc<dyn Fn() -> Option<u16> + Send + Sync>;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Config {
@@ -158,6 +166,7 @@ pub struct ManagerState {
     load_error: Option<String>,
     runtimes: HashMap<String, Runtime>,
     shutting_down: bool,
+    gate: Gate,
 }
 pub struct SshState(Mutex<ManagerState>);
 
@@ -169,7 +178,7 @@ pub struct Snapshot {
 }
 
 impl SshState {
-    pub fn load(path: PathBuf) -> Self {
+    pub fn load(path: PathBuf, gate: Gate) -> Self {
         let result = match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str::<Config>(&text)
                 .map_err(|e| e.to_string())
@@ -190,6 +199,7 @@ impl SshState {
             load_error,
             runtimes: HashMap::new(),
             shutting_down: false,
+            gate,
         }))
     }
     pub fn snapshot(&self) -> Snapshot {
@@ -255,9 +265,10 @@ impl ManagerState {
         }));
         let worker_stop = stop.clone();
         let worker_live = live.clone();
+        let gate = self.gate.clone();
         let worker = thread::Builder::new()
             .name(format!("ssh-{}", profile.id))
-            .spawn(move || supervise(profile, worker_stop, worker_live))
+            .spawn(move || supervise(profile, gate, worker_stop, worker_live))
             .map_err(|e| e.to_string())?;
         self.runtimes.insert(
             id.into(),
@@ -298,6 +309,7 @@ impl ManagerState {
                     new.id == old.id
                         && new.host == old.host
                         && new.config_file == old.config_file
+                        && new.via_proxy == old.via_proxy
                         && new.forwards == old.forwards
                 })
             })
@@ -312,7 +324,18 @@ impl ManagerState {
     }
 }
 
-fn ssh_command(profile: &Profile) -> Command {
+/// ProxyCommand that runs this binary as a SOCKS client of the core's SSH
+/// inbound. `%` is doubled because OpenSSH expands tokens in the value.
+fn proxy_command(exe: &std::path::Path, core_port: u16) -> String {
+    let exe = exe.to_string_lossy().replace('%', "%%");
+    #[cfg(windows)]
+    let exe = format!("\"{exe}\"");
+    #[cfg(not(windows))]
+    let exe = format!("'{}'", exe.replace('\'', "'\\''"));
+    format!("{exe} {} {core_port} %h %p", crate::sshproxy::FLAG)
+}
+
+fn ssh_command(profile: &Profile, core_port: Option<u16>) -> Command {
     #[cfg(windows)]
     let mut command = Command::new(
         PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
@@ -363,6 +386,14 @@ fn ssh_command(profile: &Profile) -> Command {
     ]);
     if !profile.config_file.is_empty() {
         command.arg("-F").arg(&profile.config_file);
+    }
+    // Command-line options win over the config file, so this also replaces any
+    // ProxyCommand or ProxyJump configured for the host.
+    if let Some(port) = core_port {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("routeway"));
+        command
+            .arg("-o")
+            .arg(format!("ProxyCommand={}", proxy_command(&exe, port)));
     }
     for f in &profile.forwards {
         let host = if f.remote_host.contains(':') {
@@ -458,9 +489,37 @@ fn wait_retry(stop: &AtomicBool) {
     }
 }
 
-fn supervise(profile: Profile, stop: Arc<AtomicBool>, live: Arc<Mutex<Live>>) {
+/// Block until the core is up, returning its SSH inbound port, or `None` once
+/// the tunnel is stopped.
+fn wait_for_core(gate: &Gate, stop: &AtomicBool, live: &Mutex<Live>) -> Option<u16> {
+    let mut announced = false;
+    while !stop.load(Ordering::SeqCst) {
+        if let Some(port) = gate() {
+            return Some(port);
+        }
+        if !announced {
+            let mut s = live.lock().unwrap();
+            s.phase = "waiting".into();
+            s.pid = None;
+            s.record("Waiting for Routeway to connect to the server…".into());
+            announced = true;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    None
+}
+
+fn supervise(profile: Profile, gate: Gate, stop: Arc<AtomicBool>, live: Arc<Mutex<Live>>) {
     let mut first = true;
     while !stop.load(Ordering::SeqCst) {
+        let core_port = if profile.via_proxy {
+            match wait_for_core(&gate, &stop, &live) {
+                Some(port) => Some(port),
+                None => break,
+            }
+        } else {
+            None
+        };
         {
             let mut s = live.lock().unwrap();
             s.phase = if first { "connecting" } else { "reconnecting" }.into();
@@ -485,7 +544,7 @@ fn supervise(profile: Profile, stop: Arc<AtomicBool>, live: Arc<Mutex<Live>>) {
             wait_retry(&stop);
             continue;
         }
-        let mut child = match ssh_command(&profile).spawn() {
+        let mut child = match ssh_command(&profile, core_port).spawn() {
             Ok(child) => child,
             Err(e) => {
                 live.lock()
@@ -637,6 +696,7 @@ mod tests {
             host: "user@example.org".into(),
             config_file: String::new(),
             auto_connect: false,
+            via_proxy: false,
             forwards: vec![Forward {
                 label: "DB".into(),
                 local_port: 15432,
@@ -686,7 +746,7 @@ mod tests {
             "/tmp/SSH Folder/config"
         }
         .into();
-        let command = ssh_command(&p);
+        let command = ssh_command(&p, None);
         let args: Vec<_> = command
             .get_args()
             .map(|s| s.to_string_lossy().into_owned())
@@ -695,6 +755,71 @@ mod tests {
         assert!(args.contains(&"127.0.0.1:15432:localhost:5432".into()));
         assert!(args.contains(&"StrictHostKeyChecking=yes".into()));
         assert_eq!(args.last().unwrap(), "user@example.org");
+        assert!(!args.iter().any(|a| a.starts_with("ProxyCommand=")));
+    }
+    #[test]
+    fn through_the_server_uses_the_app_as_proxy_command() {
+        let args: Vec<_> = ssh_command(&profile(), Some(2082))
+            .get_args()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        let proxy = args
+            .iter()
+            .find(|a| a.starts_with("ProxyCommand="))
+            .unwrap();
+        assert!(proxy.ends_with(" --ssh-proxy 2082 %h %p"), "{proxy}");
+        assert_eq!(args.last().unwrap(), "user@example.org");
+
+        let exe = if cfg!(windows) {
+            "C:\\Program Files\\100% Route\\routeway.exe"
+        } else {
+            "/opt/it's/routeway"
+        };
+        let command = proxy_command(std::path::Path::new(exe), 2082);
+        if cfg!(windows) {
+            assert!(command.starts_with("\"C:\\Program Files\\100%% Route\\routeway.exe\" "));
+        } else {
+            assert!(command.starts_with("'/opt/it'\\''s/routeway' "));
+        }
+    }
+    #[test]
+    fn via_proxy_waits_for_the_core_and_stop_cancels_waiting() {
+        let mut p = profile();
+        p.via_proxy = true;
+        let stop = Arc::new(AtomicBool::new(false));
+        let live = Arc::new(Mutex::new(Live::default()));
+        let (s, l) = (stop.clone(), live.clone());
+        let worker = thread::spawn(move || supervise(p, Arc::new(|| None), s, l));
+        for _ in 0..50 {
+            if live.lock().unwrap().phase == "waiting" {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(live.lock().unwrap().phase, "waiting");
+        assert!(live.lock().unwrap().pid.is_none());
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+        assert_eq!(live.lock().unwrap().phase, "stopped");
+    }
+    #[test]
+    fn toggling_via_proxy_restarts_the_tunnel() {
+        let dir = std::env::temp_dir().join(format!("routeway-ssh-{}", std::process::id()));
+        let state = SshState::load(dir.join("ssh-tunnels.json"), Arc::new(|| None));
+        let mut p = profile();
+        p.via_proxy = true;
+        let mut manager = state.0.lock().unwrap();
+        manager
+            .save(Config {
+                profiles: vec![p.clone()],
+            })
+            .unwrap();
+        manager.start(&p.id).unwrap();
+        p.via_proxy = false;
+        manager.save(Config { profiles: vec![p] }).unwrap();
+        assert!(manager.runtimes.is_empty());
+        drop(manager);
+        let _ = fs::remove_dir_all(dir);
     }
     #[test]
     fn occupied_port_is_reported_and_stop_cancels_retry() {
@@ -705,7 +830,7 @@ mod tests {
         let live = Arc::new(Mutex::new(Live::default()));
         let s = stop.clone();
         let l = live.clone();
-        let worker = thread::spawn(move || supervise(p, s, l));
+        let worker = thread::spawn(move || supervise(p, Arc::new(|| None), s, l));
         for _ in 0..50 {
             if live.lock().unwrap().last_error.is_some() {
                 break;
@@ -730,7 +855,7 @@ mod tests {
         let config_file = PathBuf::from(
             std::env::var("ROUTEWAY_SSH_SMOKE_CONFIG").expect("Set ROUTEWAY_SSH_SMOKE_CONFIG"),
         );
-        let state = SshState::load(config_file);
+        let state = SshState::load(config_file, Arc::new(|| None));
         assert!(state.snapshot().error.is_none());
         state.start_auto();
         let ids: Vec<_> = state

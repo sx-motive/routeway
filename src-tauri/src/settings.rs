@@ -105,6 +105,12 @@ impl Settings {
         normalize_domains(&self.direct)
     }
 
+    /// Loopback port of the core inbound that carries "through the server" SSH
+    /// tunnels. It sits right after the probe port.
+    pub fn ssh_port(&self) -> u16 {
+        self.listen_port.saturating_add(2)
+    }
+
     /// Process entries split into the two shapes sing-box matches on: bare
     /// executable names and absolute paths.
     pub fn process_rules(&self) -> (Vec<String>, Vec<String>) {

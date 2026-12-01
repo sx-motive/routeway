@@ -310,6 +310,12 @@ const TABLE: &[Row] = &[
         "未填写服务器地址",
     ),
     (
+        "err.port_range",
+        "the local port must be between 1025 and 65533",
+        "локальный порт должен быть от 1025 до 65533",
+        "本地端口必须在 1025 到 65533 之间",
+    ),
+    (
         "err.no_uuid",
         "UUID is missing",
         "не указан UUID",

@@ -47,6 +47,17 @@ it("persists autoconnect independently without invoking a connection action", as
   expect(ipc.controlSsh).not.toHaveBeenCalled();
 });
 
+it("toggles routing through the server per profile and shows the waiting state", async () => {
+  ipc.getSsh.mockResolvedValue({ ...connected, states: { web: { ...connected.states.web, phase: "waiting", pid: null } } });
+  await mount();
+  expect(container.querySelector('[role="status"]')?.textContent).toContain("Waiting for Routeway");
+  await act(async () => button("Edit: Web").click());
+  await act(async () => button("Through the Routeway server").click());
+  await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(ipc.saveSsh).toHaveBeenCalledWith([{ ...connected.config.profiles[0], via_proxy: true }]);
+  expect(ipc.controlSsh).not.toHaveBeenCalled();
+});
+
 it("keeps connection errors visible and never claims a failed tunnel is connected", async () => {
   ipc.getSsh.mockResolvedValue({ ...connected, states: { web: { ...connected.states.web, phase: "reconnecting", last_error: "Local port 19708 is already in use" } } });
   await mount();

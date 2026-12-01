@@ -21,6 +21,11 @@ pub fn build_config(settings: &Settings) -> Result<Value, String> {
         return Err(t!("err.no_uuid"));
     }
 
+    // The core claims three consecutive ports: main, probe and SSH.
+    if !(1025..=65533).contains(&settings.listen_port) {
+        return Err(t!("err.port_range"));
+    }
+
     let domains = settings.normalized_domains();
 
     let mut tls = json!({
@@ -65,6 +70,9 @@ pub fn build_config(settings: &Settings) -> Result<Value, String> {
     }
     route_rules.extend([
         json!({ "protocol": "dns", "action": "hijack-dns" }),
+        // SSH tunnels the user marked "through the server" go there whatever the
+        // destination, including addresses private to the server's network.
+        json!({ "inbound": "ssh", "outbound": "proxy" }),
         json!({ "ip_is_private": true, "outbound": "direct" }),
         // Anything arriving on the probe port is forced through the server. The UI
         // uses it to answer "is the server alive" without touching the domain list.
@@ -109,6 +117,12 @@ pub fn build_config(settings: &Settings) -> Result<Value, String> {
             "tag": "probe",
             "listen": "127.0.0.1",
             "listen_port": settings.listen_port + 1
+        }),
+        json!({
+            "type": "socks",
+            "tag": "ssh",
+            "listen": "127.0.0.1",
+            "listen_port": settings.ssh_port()
         }),
     ];
     if settings.tun {
@@ -221,6 +235,37 @@ mod tests {
     }
 
     #[test]
+    fn ssh_inbound_always_reaches_the_server_ahead_of_direct_rules() {
+        let mut settings = settings_with(&[]);
+        settings.direct = vec!["intranet.example.com".into()];
+        let cfg = build_config(&settings).unwrap();
+        let ssh = cfg["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == "ssh")
+            .unwrap();
+        assert_eq!(ssh["listen"], "127.0.0.1");
+        assert_eq!(ssh["listen_port"].as_u64().unwrap(), settings.listen_port as u64 + 2);
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        let by_inbound = rules
+            .iter()
+            .position(|r| r["inbound"] == "ssh" && r["outbound"] == "proxy")
+            .unwrap();
+        let first_direct = rules.iter().position(|r| r["outbound"] == "direct").unwrap();
+        assert!(by_inbound < first_direct);
+    }
+
+    #[test]
+    fn rejects_ports_that_leave_no_room_for_the_extra_inbounds() {
+        let mut settings = settings_with(&[]);
+        settings.listen_port = 65534;
+        assert!(build_config(&settings).is_err());
+        settings.listen_port = 65533;
+        assert!(build_config(&settings).is_ok());
+    }
+
+    #[test]
     fn empty_domain_list_sends_no_user_traffic_through_the_server() {
         let cfg = build_config(&settings_with(&[])).unwrap();
         let rules = cfg["route"]["rules"].as_array().unwrap();
@@ -229,7 +274,7 @@ mod tests {
         // to test the server. Nothing arriving on the main inbound may.
         let user_rules_to_proxy: Vec<_> = rules
             .iter()
-            .filter(|r| r["outbound"] == "proxy" && r["inbound"] != "probe")
+            .filter(|r| r["outbound"] == "proxy" && r["inbound"] != "probe" && r["inbound"] != "ssh")
             .collect();
         assert!(user_rules_to_proxy.is_empty(), "{user_rules_to_proxy:?}");
 

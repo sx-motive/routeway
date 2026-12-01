@@ -297,7 +297,7 @@ async fn ensure_ports_free(settings: &Settings) -> Result<(), String> {
     // Claiming the port must be verified *before* spawning: otherwise a stale
     // listener makes the readiness check below succeed against someone else's
     // socket while our core dies with "address already in use".
-    for port in [settings.listen_port, settings.listen_port + 1] {
+    for port in [settings.listen_port, settings.listen_port + 1, settings.ssh_port()] {
         let free = tauri::async_runtime::spawn_blocking(move || port_is_free(port))
             .await
             .unwrap_or(false);
