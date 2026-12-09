@@ -28,10 +28,11 @@ interface SettingsPanelProps {
   probing: boolean;
   probe: () => Promise<void>;
   maintainCore: (action: MaintenanceAction) => Promise<void>;
+  onStatus: (status: Status) => void;
 }
 
 export default function SettingsPanel({
-  status, working, persist, switchTun, changeLanguage, onEditFile, ips, probing, probe, maintainCore,
+  status, working, persist, switchTun, changeLanguage, onEditFile, ips, probing, probe, maintainCore, onStatus,
 }: SettingsPanelProps) {
   const { settings, running } = status;
   const { t, lang } = useI18n();
@@ -90,7 +91,10 @@ export default function SettingsPanel({
 
       <ServerCard
         server={settings.server}
-        onChange={(server: Server) => void persist({ ...settings, server })}
+        subscription={settings.subscription ?? null}
+        onSelect={(server: Server) => void persist({ ...settings, server })}
+        onSaveManual={(server: Server) => void persist({ ...settings, server, subscription: null })}
+        onStatus={onStatus}
       />
 
       <Card title={t("settings.routing")}>
@@ -145,7 +149,7 @@ export default function SettingsPanel({
             control={
               <NumericInput
                 min={1025}
-                max={65533}
+                max={65532}
                 value={settings.listen_port}
                 disabled={running}
                 title={running ? t("settings.portLocked") : undefined}

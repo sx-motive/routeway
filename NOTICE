@@ -29,3 +29,15 @@ https://sing-box.sagernet.org/installation/build-from-source/
 The bundled sing-box binary is obtained unmodified from upstream releases
 by scripts/fetch-core.mjs. Its upstream license and notices are retained.
 Other third-party components retain their respective licenses.
+
+Bundled component: Xray-core 26.11.9
+Upstream: Project X, https://github.com/XTLS/Xray-core
+License: Mozilla Public License 2.0. The license text is preserved in
+licenses/xray-LICENSE.txt in the source repository and in xray-LICENSE.txt
+beside this notice in application resources.
+
+Source code for the bundled Xray-core version:
+https://github.com/XTLS/Xray-core/tree/v26.11.9
+
+The bundled Xray binary is obtained unmodified from upstream releases by
+scripts/fetch-core.mjs, which checks it against the published SHA2-256 digest.

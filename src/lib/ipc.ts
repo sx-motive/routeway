@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Server } from "./vless";
+import type { Server, Subscription } from "./vless";
 import type { LogEvent } from "./coreLog";
 
 export interface Settings {
   server: Server | null;
+  subscription?: Subscription | null;
   domains: string[];
   processes: string[];
   direct: string[];
@@ -33,6 +34,13 @@ export const initialize = () =>
 
 export const saveSettings = (settings: Settings) =>
   invoke<Status>("save_settings", { settings });
+
+export const parseLink = (link: string) => invoke<Server>("parse_link", { link });
+
+export const setSubscription = (url: string) =>
+  invoke<Status>("set_subscription", { url });
+
+export const refreshSubscription = () => invoke<Status>("refresh_subscription");
 
 export const setLanguage = (language: string) =>
   invoke<Status>("set_language", { language });

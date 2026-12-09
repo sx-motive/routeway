@@ -2,6 +2,9 @@ use serde_json::{json, Value};
 
 use crate::settings::Settings;
 
+/// Executable name of the bundled Xray core, as the OS reports it.
+pub const XRAY_PROCESS: &str = if cfg!(windows) { "xray.exe" } else { "xray" };
+
 /// Builds a sing-box 1.14 config implementing selective or route-all routing,
 /// with always-direct domain exceptions in either mode.
 ///
@@ -21,43 +24,22 @@ pub fn build_config(settings: &Settings) -> Result<Value, String> {
         return Err(t!("err.no_uuid"));
     }
 
-    // The core claims three consecutive ports: main, probe and SSH.
-    if !(1025..=65533).contains(&settings.listen_port) {
+    // Four consecutive ports: main, probe, SSH and the Xray link to the server.
+    if !(1025..=65532).contains(&settings.listen_port) {
         return Err(t!("err.port_range"));
     }
 
     let domains = settings.normalized_domains();
 
-    let mut tls = json!({
-        "enabled": true,
-        "server_name": if server.sni.is_empty() { server.address.clone() } else { server.sni.clone() },
-        "utls": {
-            "enabled": true,
-            "fingerprint": if server.fingerprint.is_empty() { "chrome".to_string() } else { server.fingerprint.clone() }
-        }
-    });
-
-    // REALITY is optional: without a public key this is a plain TLS endpoint.
-    if !server.public_key.trim().is_empty() {
-        tls["reality"] = json!({
-            "enabled": true,
-            "public_key": server.public_key,
-            "short_id": server.short_id,
-        });
-    }
-
-    let mut proxy_outbound = json!({
-        "type": "vless",
+    // The server itself is reached by the local Xray core; sing-box only hands
+    // it the traffic.
+    let proxy_outbound = json!({
+        "type": "socks",
         "tag": "proxy",
-        "server": server.address,
-        "server_port": server.port,
-        "uuid": server.uuid,
-        "packet_encoding": "xudp",
-        "tls": tls,
+        "server": "127.0.0.1",
+        "server_port": settings.xray_port(),
+        "version": "5"
     });
-    if !server.flow.trim().is_empty() {
-        proxy_outbound["flow"] = json!(server.flow);
-    }
 
     // Route rules are ordered: sniff first so later rules can see the hostname,
     // then DNS hijack, then private IPs direct, then the user's domain list.
@@ -78,6 +60,11 @@ pub fn build_config(settings: &Settings) -> Result<Value, String> {
         // uses it to answer "is the server alive" without touching the domain list.
         json!({ "inbound": "probe", "outbound": "proxy" }),
     ]);
+    if settings.tun {
+        // Xray's own connection to the server must leave through the physical
+        // interface, not loop back into the tunnel and to itself.
+        route_rules.push(json!({ "process_name": [XRAY_PROCESS], "outbound": "direct" }));
+    }
     let mut dns_rules: Vec<Value> = Vec::new();
 
     let direct = settings.normalized_direct();
@@ -126,7 +113,7 @@ pub fn build_config(settings: &Settings) -> Result<Value, String> {
         }),
     ];
     if settings.tun {
-        inbounds.push(json!({
+        let mut tun = json!({
             "type": "tun",
             "tag": "tun",
             "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
@@ -136,7 +123,14 @@ pub fn build_config(settings: &Settings) -> Result<Value, String> {
             // other adapters, which breaks name resolution inside corporate VPNs.
             "strict_route": false,
             "stack": "mixed"
-        }));
+        });
+        // Keep the server's address out of the tunnel's routes altogether, so
+        // Xray reaches it directly even before process matching kicks in.
+        if let Ok(ip) = server.address.trim().parse::<std::net::IpAddr>() {
+            let prefix = if ip.is_ipv4() { 32 } else { 128 };
+            tun["route_exclude_address"] = json!([format!("{ip}/{prefix}")]);
+        }
+        inbounds.push(tun);
     }
 
     // In TUN mode apps resolve through us and pick whatever family we answer
@@ -199,6 +193,7 @@ mod tests {
                 public_key: "pk".into(),
                 short_id: "ab".into(),
                 fingerprint: "chrome".into(),
+                params: Default::default(),
             }),
             domains: domains.iter().map(|d| d.to_string()).collect(),
             ..Settings::default()
@@ -259,10 +254,45 @@ mod tests {
     #[test]
     fn rejects_ports_that_leave_no_room_for_the_extra_inbounds() {
         let mut settings = settings_with(&[]);
-        settings.listen_port = 65534;
-        assert!(build_config(&settings).is_err());
         settings.listen_port = 65533;
+        assert!(build_config(&settings).is_err());
+        settings.listen_port = 65532;
         assert!(build_config(&settings).is_ok());
+    }
+
+    #[test]
+    fn server_traffic_goes_to_the_local_xray() {
+        let settings = settings_with(&["youtube.com"]);
+        let cfg = build_config(&settings).unwrap();
+        let proxy = &cfg["outbounds"][0];
+        assert_eq!(proxy["tag"], "proxy");
+        assert_eq!(proxy["type"], "socks");
+        assert_eq!(proxy["server"], "127.0.0.1");
+        assert_eq!(proxy["server_port"].as_u64().unwrap(), settings.xray_port() as u64);
+    }
+
+    #[test]
+    fn tun_lets_xray_reach_the_server_directly() {
+        let mut settings = settings_with(&["youtube.com"]);
+        let plain = build_config(&settings).unwrap();
+        assert!(plain["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["process_name"][0] != super::XRAY_PROCESS));
+
+        settings.tun = true;
+        let cfg = build_config(&settings).unwrap();
+        let tun = cfg["inbounds"].as_array().unwrap().iter().find(|i| i["type"] == "tun").unwrap();
+        assert_eq!(tun["route_exclude_address"][0], "203.0.113.10/32");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        let xray = rules
+            .iter()
+            .position(|r| r["process_name"][0] == super::XRAY_PROCESS && r["outbound"] == "direct")
+            .unwrap();
+        let hijack = rules.iter().position(|r| r["action"] == "hijack-dns").unwrap();
+        let proxied = rules.iter().position(|r| r["outbound"] == "proxy" && !r["domain_suffix"].is_null()).unwrap();
+        assert!(hijack < xray && xray < proxied);
     }
 
     #[test]
@@ -295,14 +325,6 @@ mod tests {
         assert!(rules
             .iter()
             .any(|r| r["inbound"] == "probe" && r["outbound"] == "proxy"));
-    }
-
-    #[test]
-    fn reality_block_is_omitted_without_a_public_key() {
-        let mut settings = settings_with(&["youtube.com"]);
-        settings.server.as_mut().unwrap().public_key = String::new();
-        let cfg = build_config(&settings).unwrap();
-        assert!(cfg["outbounds"][0]["tls"]["reality"].is_null());
     }
 
     #[test]

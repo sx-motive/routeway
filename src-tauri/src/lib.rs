@@ -6,6 +6,7 @@ mod diagnostics;
 mod health;
 mod recovery;
 mod settings;
+mod share;
 mod singbox;
 mod startup;
 mod ssh;
@@ -14,6 +15,7 @@ mod sysproxy;
 #[cfg(windows)]
 mod shutdown;
 mod tunhost;
+mod xray;
 
 pub use sshproxy::{run as run_ssh_proxy, FLAG as SSH_PROXY_FLAG};
 pub use tunhost::{run_host as run_tun_host, HOST_FLAG as TUN_HOST_FLAG};
@@ -23,7 +25,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt;
 
@@ -102,6 +104,75 @@ async fn save_settings(app: AppHandle, settings: Settings) -> Result<Status, Str
 }
 
 #[tauri::command]
+fn parse_link(link: String) -> Result<settings::Server, String> {
+    share::parse_vless(&link)
+}
+
+/// The probe port of a running core: a way to reach a provider that is
+/// blocked on the local network.
+fn probe_port(app: &AppHandle) -> Option<u16> {
+    app.state::<CoreState>()
+        .is_running()
+        .then(|| settings::load(app).listen_port + 1)
+}
+
+/// Loads a subscription and switches to it, keeping the current server when
+/// the subscription lists it.
+#[tauri::command]
+async fn set_subscription(app: AppHandle, url: String) -> Result<Status, String> {
+    let fresh = share::fetch(&url, probe_port(&app)).await?;
+    let state = app.state::<ConnectionState>();
+    let _guard = state.0.lock().await;
+    let mut settings = settings::load(&app);
+    settings.server = share::pick(&fresh, settings.server.as_ref());
+    settings.subscription = Some(fresh);
+    apply(&app, settings).await
+}
+
+#[tauri::command]
+async fn refresh_subscription(app: AppHandle) -> Result<Status, String> {
+    refresh(&app).await?;
+    Ok(get_status(app).await)
+}
+
+/// Re-downloads the saved subscription. The core is restarted only when the
+/// chosen server's parameters actually changed.
+async fn refresh(app: &AppHandle) -> Result<(), String> {
+    let url = settings::load(app)
+        .subscription
+        .map(|s| s.url)
+        .ok_or_else(|| t!("sub.none"))?;
+    let fresh = share::fetch(&url, probe_port(app)).await?;
+
+    let state = app.state::<ConnectionState>();
+    let _guard = state.0.lock().await;
+    let mut settings = settings::load(app);
+    // The subscription may have been removed or replaced during the download.
+    if settings.subscription.as_ref().map(|s| s.url.as_str()) != Some(url.as_str()) {
+        return Ok(());
+    }
+    settings.server = share::pick(&fresh, settings.server.as_ref());
+    settings.subscription = Some(fresh);
+    apply(app, settings).await.map(|_| ())
+}
+
+/// Keeps the subscription as fresh as the provider asks, starting right away
+/// so a launch after a long pause picks up rotated keys.
+fn spawn_subscription_refresh(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let due = settings::load(&app)
+                .subscription
+                .is_some_and(|s| share::is_due(&s, share::now_secs()));
+            if due && refresh(&app).await.is_ok() {
+                let _ = app.emit("connection-changed", ());
+            }
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+    });
+}
+
+#[tauri::command]
 fn get_rules(app: AppHandle) -> String {
     settings::rules_text(&app)
 }
@@ -131,7 +202,8 @@ async fn apply(app: &AppHandle, settings: Settings) -> Result<Status, String> {
     let app = app.clone();
     let previous = settings::load(&app);
     let config_changed = singbox::build_config(&previous).ok()
-        != singbox::build_config(&settings).ok();
+        != singbox::build_config(&settings).ok()
+        || xray::build_config(&previous).ok() != xray::build_config(&settings).ok();
     settings::save(&app, &settings)?;
     if i18n::current() != i18n::parse(&settings.language) {
         i18n::set(&settings.language);
@@ -510,6 +582,9 @@ pub fn run() {
             initialize,
             get_status,
             save_settings,
+            parse_link,
+            set_subscription,
+            refresh_subscription,
             set_language,
             get_rules,
             save_rules,
@@ -553,6 +628,7 @@ pub fn run() {
             let port = settings::load(app.handle()).listen_port;
             tauri::async_runtime::block_on(release_system_proxy(app.handle(), port));
             health::spawn_monitor(app.handle().clone());
+            spawn_subscription_refresh(app.handle().clone());
             build_tray(app.handle())?;
             // A tray app can end up launched without its window surfacing (the
             // process starts in the background and the window never activates).

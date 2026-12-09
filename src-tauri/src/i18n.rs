@@ -311,9 +311,9 @@ const TABLE: &[Row] = &[
     ),
     (
         "err.port_range",
-        "the local port must be between 1025 and 65533",
-        "локальный порт должен быть от 1025 до 65533",
-        "本地端口必须在 1025 到 65533 之间",
+        "the local port must be between 1025 and 65532",
+        "локальный порт должен быть от 1025 до 65532",
+        "本地端口必须在 1025 到 65532 之间",
     ),
     (
         "err.no_uuid",
@@ -386,6 +386,72 @@ const TABLE: &[Row] = &[
         "the system proxy is only supported on macOS and Windows",
         "системный прокси поддерживается только на macOS и Windows",
         "系统代理仅支持 macOS 和 Windows",
+    ),
+    (
+        "core.xray_exited",
+        "the Xray core stopped (code {code})",
+        "ядро Xray остановилось (код {code})",
+        "Xray 核心已停止（代码 {code}）",
+    ),
+    (
+        "err.xray_not_found",
+        "could not find the Xray core: {err}",
+        "не удалось найти ядро Xray: {err}",
+        "找不到 Xray 核心：{err}",
+    ),
+    (
+        "link.empty",
+        "the link is empty",
+        "пустая ссылка",
+        "链接为空",
+    ),
+    (
+        "link.scheme",
+        "the link must start with vless:// (or https:// for a subscription)",
+        "ссылка должна начинаться с vless:// (или https:// для подписки)",
+        "链接必须以 vless:// 开头（订阅以 https:// 开头）",
+    ),
+    (
+        "link.parse",
+        "could not parse the link",
+        "не удалось разобрать ссылку",
+        "无法解析链接",
+    ),
+    (
+        "link.no_uuid",
+        "the link has no UUID",
+        "в ссылке нет UUID",
+        "链接中没有 UUID",
+    ),
+    (
+        "link.no_address",
+        "the link has no server address",
+        "в ссылке нет адреса сервера",
+        "链接中没有服务器地址",
+    ),
+    (
+        "sub.bad_url",
+        "a subscription link must start with https://",
+        "ссылка на подписку должна начинаться с https://",
+        "订阅链接必须以 https:// 开头",
+    ),
+    (
+        "sub.http_status",
+        "the subscription server answered {status}",
+        "сервер подписки ответил {status}",
+        "订阅服务器返回 {status}",
+    ),
+    (
+        "sub.empty",
+        "the subscription has no VLESS servers",
+        "в подписке нет серверов VLESS",
+        "订阅中没有 VLESS 服务器",
+    ),
+    (
+        "sub.none",
+        "no subscription is set",
+        "подписка не задана",
+        "尚未设置订阅",
     ),
 ];
 

@@ -4,7 +4,7 @@ dist
 *.local
 .playwright-mcp/
 
-# sing-box sidecars are fetched by scripts/fetch-core.mjs, never committed
+# Core sidecars (sing-box, Xray) are fetched by scripts/fetch-core.mjs, never committed
 src-tauri/binaries/
 src-tauri/target
 src-tauri/gen

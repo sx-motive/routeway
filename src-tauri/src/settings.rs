@@ -1,14 +1,14 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-/// A VLESS + REALITY endpoint. v1 supports exactly this protocol because it is
-/// what the author's servers run; the shape is deliberately flat so the UI can
-/// bind to it field by field.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// A VLESS endpoint. The fields the UI edits are flat; everything else a share
+/// link carries (transport, path, host, xhttp extras…) is kept verbatim in
+/// `params` so Xray gets exactly what the provider published.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Server {
     #[serde(default)]
     pub label: String,
@@ -25,6 +25,40 @@ pub struct Server {
     pub short_id: String,
     #[serde(default = "default_fingerprint")]
     pub fingerprint: String,
+    /// Query parameters of the share link, as published.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+}
+
+impl Server {
+    pub fn param(&self, key: &str) -> Option<&str> {
+        self.params.get(key).map(String::as_str).filter(|v| !v.is_empty())
+    }
+
+    /// True when `other` is the same entry of a subscription, even if the
+    /// provider has since rotated its keys or address.
+    pub fn same_entry(&self, other: &Server) -> bool {
+        if !self.label.is_empty() && self.label == other.label {
+            return true;
+        }
+        self.address == other.address && self.port == other.port
+    }
+}
+
+/// A provider's subscription: a URL that lists servers and changes over time.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Subscription {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub servers: Vec<Server>,
+    /// Unix seconds of the last successful refresh.
+    #[serde(default)]
+    pub updated_at: u64,
+    /// Refresh interval the provider asks for, in hours.
+    #[serde(default)]
+    pub interval_hours: u32,
 }
 
 fn default_fingerprint() -> String {
@@ -43,6 +77,9 @@ fn default_listen_port() -> u16 {
 pub struct Settings {
     #[serde(default)]
     pub server: Option<Server>,
+    /// Where `server` came from, if it was picked from a subscription.
+    #[serde(default)]
+    pub subscription: Option<Subscription>,
     /// Domains routed through the server in selective mode.
     #[serde(default)]
     pub domains: Vec<String>,
@@ -79,6 +116,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             server: None,
+            subscription: None,
             domains: Vec::new(),
             processes: Vec::new(),
             direct: Vec::new(),
@@ -109,6 +147,11 @@ impl Settings {
     /// tunnels. It sits right after the probe port.
     pub fn ssh_port(&self) -> u16 {
         self.listen_port.saturating_add(2)
+    }
+
+    /// Loopback SOCKS port of the Xray core that carries the server connection.
+    pub fn xray_port(&self) -> u16 {
+        self.listen_port.saturating_add(3)
     }
 
     /// Process entries split into the two shapes sing-box matches on: bare

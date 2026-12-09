@@ -3251,9 +3251,11 @@ dependencies = [
 
 [[package]]
 name = "routeway"
-version = "0.11.0"
+version = "1.0.0"
 dependencies = [
+ "base64 0.22.1",
  "libc",
+ "percent-encoding",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -3266,6 +3268,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tokio",
+ "url",
  "windows-sys 0.59.0",
  "winreg 0.52.0",
 ]

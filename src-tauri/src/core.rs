@@ -1,4 +1,5 @@
-//! Supervisor for the bundled sing-box sidecar.
+//! Supervisor for the bundled cores: sing-box for routing, and Xray, which
+//! holds the connection to the server.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -16,6 +17,7 @@ use crate::corelog::{LogEvent, LogParser};
 use crate::settings::Settings;
 use crate::singbox;
 use crate::tunhost::{self, HostPaths};
+use crate::xray;
 
 const LOG_CAPACITY: usize = 300;
 
@@ -36,6 +38,7 @@ impl Running {
 #[derive(Default)]
 pub struct CoreState {
     running: Mutex<Option<Running>>,
+    xray: Mutex<Option<CommandChild>>,
     log: Mutex<VecDeque<LogEvent>>,
     parser: Mutex<LogParser>,
 }
@@ -116,6 +119,7 @@ impl CoreState {
                 && recovery.token().is_some_and(|token| recovery.eligible(token));
             if !restart {
                 crate::release_system_proxy(&app, settings.listen_port).await;
+                stop_xray(&app);
             }
             if settings.tun && recovery.token().is_some() {
                 state.recovery_log(&app, t!("recovery.tun_manual"));
@@ -171,6 +175,14 @@ fn pid_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(config_path(app)?.with_file_name("core.pid"))
 }
 
+fn xray_pid_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(config_path(app)?.with_file_name("xray.pid"))
+}
+
+pub fn xray_config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(config_path(app)?.with_file_name("xray.json"))
+}
+
 /// The core is a child process, but an app that is killed (rather than quit)
 /// leaves it running and holding the port. Recording its pid lets the next
 /// launch clean up after the previous one.
@@ -190,19 +202,25 @@ fn forget_pid(app: &AppHandle) {
 /// at one. Checking the process name first avoids killing an unrelated process
 /// that happens to have inherited the pid.
 pub fn reap_orphan(app: &AppHandle) {
-    let Ok(path) = pid_path(app) else { return };
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return;
-    };
-    let _ = fs::remove_file(&path);
-    let Ok(pid) = raw.trim().parse::<u32>() else {
-        return;
-    };
-
-    if !is_our_core(pid) {
-        return;
+    if let Some(pid) = pid_path(app).ok().and_then(|path| take_pid(&path)) {
+        if is_our_core(pid) {
+            kill_pid(pid);
+        }
     }
+    if let Some(pid) = xray_pid_path(app).ok().and_then(|path| take_pid(&path)) {
+        if is_our_xray(pid) {
+            kill_pid(pid);
+        }
+    }
+}
 
+fn take_pid(path: &Path) -> Option<u32> {
+    let raw = fs::read_to_string(path).ok()?;
+    let _ = fs::remove_file(path);
+    raw.trim().parse().ok()
+}
+
+fn kill_pid(pid: u32) {
     #[cfg(windows)]
     let _ = std::process::Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/F"])
@@ -237,6 +255,50 @@ fn is_our_core(pid: u32) -> bool {
     }
 }
 
+/// Other apps (Happ, v2rayN…) run their own xray; only ours, the one beside
+/// this executable, may be killed.
+fn is_our_xray(pid: u32) -> bool {
+    let Some(expected) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(singbox::XRAY_PROCESS)))
+    else {
+        return false;
+    };
+    process_image(pid).is_some_and(|image| {
+        image.to_string_lossy().eq_ignore_ascii_case(&expected.to_string_lossy())
+    })
+}
+
+#[cfg(windows)]
+fn process_image(pid: u32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(handle);
+        ok.then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
+    }
+}
+
+#[cfg(not(windows))]
+fn process_image(pid: u32) -> Option<PathBuf> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let image = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!image.is_empty()).then(|| PathBuf::from(image))
+}
+
 /// True when nothing is listening on the port, i.e. we can claim it.
 fn port_is_free(port: u16) -> bool {
     std::net::TcpListener::bind(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))).is_ok()
@@ -264,7 +326,103 @@ pub fn write_config(app: &AppHandle, settings: &Settings) -> Result<PathBuf, Str
     let body = serde_json::to_string_pretty(&config)
         .map_err(|err| t!("err.serialize_config", err = err))?;
     fs::write(&path, body).map_err(|err| t!("err.write_config", err = err))?;
+
+    let xray_body = serde_json::to_string_pretty(&xray::build_config(settings)?)
+        .map_err(|err| t!("err.serialize_config", err = err))?;
+    fs::write(xray_config_path(app)?, xray_body).map_err(|err| t!("err.write_config", err = err))?;
     Ok(path)
+}
+
+/// Starts the Xray core and waits until its SOCKS inbound accepts connections.
+async fn start_xray(app: &AppHandle, settings: &Settings) -> Result<(), String> {
+    stop_xray(app);
+    let config = xray_config_path(app)?;
+    let config_arg = config
+        .to_str()
+        .ok_or_else(|| t!("err.config_path_chars"))?
+        .to_string();
+
+    let (mut rx, child) = app
+        .shell()
+        .sidecar("xray")
+        .map_err(|err| t!("err.xray_not_found", err = err))?
+        .args(["run", "-c", &config_arg])
+        .spawn()
+        .map_err(|err| t!("err.core_spawn", err = err))?;
+
+    let pid = child.pid();
+    if let Ok(path) = xray_pid_path(app) {
+        let _ = fs::write(path, pid.to_string());
+    }
+    if let Ok(mut slot) = app.state::<CoreState>().xray.lock() {
+        *slot = Some(child);
+    }
+
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            let state = handle.state::<CoreState>();
+            match event {
+                CommandEvent::Stdout(bytes) | CommandEvent::Stderr(bytes) => {
+                    for line in String::from_utf8_lossy(&bytes).lines() {
+                        if !line.trim().is_empty() {
+                            state.record(&handle, &format!("xray: {}", line.trim()));
+                        }
+                    }
+                }
+                CommandEvent::Terminated(payload) => {
+                    let ours = state
+                        .xray
+                        .lock()
+                        .map(|mut slot| {
+                            let current = slot.as_ref().map(CommandChild::pid) == Some(pid);
+                            if current {
+                                *slot = None;
+                            }
+                            current
+                        })
+                        .unwrap_or(false);
+                    if ours {
+                        let code = payload.code.map(|c| c.to_string()).unwrap_or_else(|| "?".into());
+                        state.push_event(&handle, LogEvent::stopped(t!("core.xray_exited", code = code)));
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let port = settings.xray_port();
+    let ready = tauri::async_runtime::spawn_blocking(move || {
+        wait_until_listening(port, Duration::from_secs(5))
+    })
+    .await
+    .unwrap_or(false);
+    if ready {
+        return Ok(());
+    }
+    let log = app.state::<CoreState>().log_text();
+    stop_xray(app);
+    Err(t!(
+        "err.core_failed",
+        detail = if log.trim().is_empty() { t!("err.port_not_opened", port = port) } else { log }
+    ))
+}
+
+fn stop_xray(app: &AppHandle) {
+    let child = app
+        .state::<CoreState>()
+        .xray
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if let Some(child) = child {
+        let _ = child.kill();
+    }
+    if let Ok(path) = xray_pid_path(app) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 fn tun_paths(app: &AppHandle) -> Result<HostPaths, String> {
@@ -287,6 +445,12 @@ pub fn diagnostic_pids(app: &AppHandle) -> Vec<(u32, &'static str)> {
     {
         pids.push((pid, "core"));
     }
+    if let Some(pid) = xray_pid_path(app).ok()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|raw| raw.trim().parse().ok())
+    {
+        pids.push((pid, "core"));
+    }
     if let Some(pid) = tun_paths(app).ok().and_then(|paths| paths.host_pid()) {
         pids.push((pid, "host"));
     }
@@ -297,7 +461,7 @@ async fn ensure_ports_free(settings: &Settings) -> Result<(), String> {
     // Claiming the port must be verified *before* spawning: otherwise a stale
     // listener makes the readiness check below succeed against someone else's
     // socket while our core dies with "address already in use".
-    for port in [settings.listen_port, settings.listen_port + 1, settings.ssh_port()] {
+    for port in [settings.listen_port, settings.listen_port + 1, settings.ssh_port(), settings.xray_port()] {
         let free = tauri::async_runtime::spawn_blocking(move || port_is_free(port))
             .await
             .unwrap_or(false);
@@ -350,17 +514,23 @@ async fn start_inner(app: &AppHandle, settings: &Settings, clear_log: bool) -> R
     reap_orphan(app);
     ensure_ports_free(settings).await?;
     write_config(app, settings)?;
+    if clear_log {
+        app.state::<CoreState>().clear_log();
+    }
+    start_xray(app, settings).await?;
 
     if settings.tun {
-        start_tun(app, settings, clear_log).await
+        // The log was cleared above, before Xray wrote its first lines.
+        start_tun(app, settings, false).await
     } else {
-        start_sidecar(app, settings, clear_log).await
+        start_sidecar(app, settings, false).await
     }
 }
 
 /// Applies a new config to the running TUN core without asking for elevation again.
 pub async fn reload_tun(app: &AppHandle, settings: &Settings) -> Result<(), String> {
     write_config(app, settings)?;
+    start_xray(app, settings).await?;
     let paths = tun_paths(app)?;
     tauri::async_runtime::spawn_blocking(move || tunhost::request_reload(&paths))
         .await
@@ -512,6 +682,7 @@ pub fn stop(app: &AppHandle) {
         Some(Running::Tun { .. }) => {}
         None => reap_orphan(app),
     }
+    stop_xray(app);
     forget_pid(app);
     if let Ok(paths) = tun_paths(app) {
         tunhost::request_stop(&paths);

@@ -246,6 +246,10 @@ export function App() {
               probing={probing}
               probe={probe}
               maintainCore={maintainCore}
+              onStatus={(next) => {
+                setStatus(next);
+                setError(null);
+              }}
             />
           </Suspense>
         </div>
