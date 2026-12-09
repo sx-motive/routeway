@@ -23,6 +23,7 @@ import {
   type Status,
 } from "./lib/ipc";
 import { checkForUpdate, type UpdateAvailable } from "./lib/updateCheck";
+import type { Server } from "./lib/vless";
 import { toLang, useI18n } from "./i18n";
 
 type Busy = "idle" | "connecting" | "disconnecting";
@@ -45,6 +46,7 @@ export function App() {
   const [ips, setIps] = useState<{ direct?: string; server?: string }>({});
   const [probing, setProbing] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [switching, setSwitching] = useState<Server | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -97,6 +99,20 @@ export function App() {
       void getStatus().then(setStatus);
     } finally {
       setBusy("idle");
+    }
+  }
+
+  /** Picks another subscription server; a running connection moves over to it. */
+  async function selectServer(server: Server) {
+    if (!status) return;
+    setSwitching(server);
+    if (status.running) setBusy("connecting");
+    try {
+      await persist({ ...status.settings, server });
+    } finally {
+      setSwitching(null);
+      setBusy("idle");
+      void getStatus().then(setStatus);
     }
   }
 
@@ -215,6 +231,8 @@ export function App() {
             busy={busy}
             onToggle={(on) => void toggle(on)}
             onEditServer={() => setTab("settings")}
+            onSelectServer={(server) => void selectServer(server)}
+            switching={switching}
           />
 
           {errorBanner}

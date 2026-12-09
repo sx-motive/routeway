@@ -129,6 +129,27 @@ async fn set_subscription(app: AppHandle, url: String) -> Result<Status, String>
     apply(&app, settings).await
 }
 
+#[derive(serde::Deserialize)]
+struct PingTarget {
+    address: String,
+    port: u16,
+}
+
+/// TCP connect time to each server, checked all at once; `None` when one
+/// does not answer within a few seconds.
+#[tauri::command]
+async fn ping_servers(targets: Vec<PingTarget>) -> Vec<Option<u32>> {
+    let handles: Vec<_> = targets
+        .into_iter()
+        .map(|t| tauri::async_runtime::spawn(share::tcp_latency(t.address, t.port)))
+        .collect();
+    let mut results = Vec::with_capacity(handles.len());
+    for handle in handles {
+        results.push(handle.await.ok().flatten());
+    }
+    results
+}
+
 #[tauri::command]
 async fn refresh_subscription(app: AppHandle) -> Result<Status, String> {
     refresh(&app).await?;
@@ -585,6 +606,7 @@ pub fn run() {
             parse_link,
             set_subscription,
             refresh_subscription,
+            ping_servers,
             set_language,
             get_rules,
             save_rules,

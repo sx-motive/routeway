@@ -208,6 +208,18 @@ pub fn is_due(sub: &Subscription, now: u64) -> bool {
     now.saturating_sub(sub.updated_at) >= refresh_interval_secs(sub)
 }
 
+/// Time to open a TCP connection to `address:port`, in milliseconds. It says
+/// how far the server is and whether it answers at all; it does not prove the
+/// VLESS handshake would succeed.
+pub async fn tcp_latency(address: String, port: u16) -> Option<u32> {
+    let started = std::time::Instant::now();
+    let connect = tokio::net::TcpStream::connect((address.trim(), port));
+    match tokio::time::timeout(Duration::from_secs(3), connect).await {
+        Ok(Ok(_stream)) => Some(started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32),
+        _ => None,
+    }
+}
+
 /// The server to use after a refresh: the fresh copy of the current entry, or
 /// the first server when the current one is gone or none was chosen.
 pub fn pick(fresh: &Subscription, current: Option<&Server>) -> Option<Server> {
@@ -291,6 +303,20 @@ mod tests {
         gone.label = "Mars".into();
         gone.address = "203.0.113.1".into();
         assert_eq!(pick(&fresh, Some(&gone)).unwrap(), xhttp);
+    }
+
+    #[test]
+    fn latency_is_measured_for_listening_servers_only() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let open = listener.local_addr().unwrap().port();
+        let closed = {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        tauri::async_runtime::block_on(async {
+            assert!(tcp_latency("127.0.0.1".into(), open).await.is_some());
+            assert!(tcp_latency("127.0.0.1".into(), closed).await.is_none());
+        });
     }
 
     #[test]

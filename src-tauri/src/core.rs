@@ -359,13 +359,14 @@ async fn start_xray(app: &AppHandle, settings: &Settings) -> Result<(), String> 
     }
 
     let handle = app.clone();
+    let verbose = settings.verbose_log;
     tauri::async_runtime::spawn(async move {
         while let Some(event) = rx.recv().await {
             let state = handle.state::<CoreState>();
             match event {
                 CommandEvent::Stdout(bytes) | CommandEvent::Stderr(bytes) => {
                     for line in String::from_utf8_lossy(&bytes).lines() {
-                        if !line.trim().is_empty() {
+                        if !line.trim().is_empty() && (verbose || xray::worth_logging(line)) {
                             state.record(&handle, &format!("xray: {}", line.trim()));
                         }
                     }

@@ -48,3 +48,16 @@ export function transportOf(server: Server): string {
   const security = server.params?.security ?? (server.public_key ? "reality" : "tls");
   return security === "none" ? "tcp" : security;
 }
+
+// WebView2 on Windows has no flag glyphs and prints "🇵🇱" as the letters "PL".
+const FLAG = /[\u{1F1E6}-\u{1F1FF}]{2}\s*/gu;
+
+/** The name without its flag emoji. */
+export function displayName(server: Server): string {
+  return server.label.replace(FLAG, "").trim() || server.address;
+}
+
+/** The flag emoji at the start of a provider's label, e.g. "🇫🇮" from "🇫🇮 Finland". */
+export function flagOf(server: Server): string | null {
+  return server.label.match(/[\u{1F1E6}-\u{1F1FF}]{2}/u)?.[0] ?? null;
+}

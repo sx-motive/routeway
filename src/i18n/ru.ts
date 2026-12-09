@@ -137,6 +137,9 @@ export const ru: Dict = {
   "server.updated": "обновлено {time}",
   "server.count": "серверов: {n}",
   "server.manualHint": "Если сохранить сервер вручную, подписка отключится",
+  "picker.title": "Серверы · {n}",
+  "picker.measure": "Проверить задержку",
+  "picker.toggle": "Выбрать сервер",
 
 
   "health.down": "Нет ответа",

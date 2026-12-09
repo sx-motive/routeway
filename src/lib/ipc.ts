@@ -40,6 +40,12 @@ export const parseLink = (link: string) => invoke<Server>("parse_link", { link }
 export const setSubscription = (url: string) =>
   invoke<Status>("set_subscription", { url });
 
+/** TCP connect time per server, in ms; null when it does not answer. */
+export const pingServers = (servers: Server[]) =>
+  invoke<(number | null)[]>("ping_servers", {
+    targets: servers.map(({ address, port }) => ({ address, port })),
+  });
+
 export const refreshSubscription = () => invoke<Status>("refresh_subscription");
 
 export const setLanguage = (language: string) =>

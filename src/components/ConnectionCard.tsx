@@ -1,13 +1,17 @@
+import { useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 import { Switch } from "./ui/switch";
 import { useI18n } from "../i18n";
 import type { Status } from "../lib/ipc";
+import { displayName, flagOf, type Server } from "../lib/vless";
+import { cn } from "../lib/utils";
+import { ServerPicker } from "./ServerPicker";
 import { summarize, useServerHealth } from "../lib/useServerHealth";
 
 const SLOW_MS = 1200;
-// WebView2 on Windows has no flag glyphs and prints "🇵🇱" as the letters "PL".
-const FLAG = /[\u{1F1E6}-\u{1F1FF}]{2}\s*/gu;
+const PICKER_COLLAPSED = "routeway.picker.collapsed";
 
 /** Latency of the last tunnel probe, plus the failure rate when there is one. */
 function Latency() {
@@ -35,11 +39,14 @@ function Latency() {
   );
 }
 
-export function ConnectionCard({ status, busy, onToggle, onEditServer }: {
+export function ConnectionCard({ status, busy, onToggle, onEditServer, onSelectServer, switching }: {
   status: Status;
   busy: "idle" | "connecting" | "disconnecting";
   onToggle: (on: boolean) => void;
   onEditServer: () => void;
+  onSelectServer: (server: Server) => void;
+  /** The subscription entry being switched to, if any. */
+  switching: Server | null;
 }) {
   const { t } = useI18n();
   const { settings, running, system_proxy_active, tun_active } = status;
@@ -48,7 +55,17 @@ export function ConnectionCard({ status, busy, onToggle, onEditServer }: {
   const working = busy !== "idle";
   const pending = working || (requested && !running);
 
-  const serverName = server?.label?.replace(FLAG, "").trim() || server?.address || t("status.server");
+  const serverName = server ? displayName(server) : t("status.server");
+  const choices = settings.subscription?.servers ?? [];
+  const canPick = Boolean(server) && choices.length > 1;
+  // Open unless the user folded it away; that choice outlives the session.
+  const [collapsed, setCollapsed] = useState(() => globalThis.localStorage?.getItem(PICKER_COLLAPSED) === "1");
+  const picking = canPick && !collapsed;
+  const togglePicker = () =>
+    setCollapsed((was) => {
+      globalThis.localStorage?.setItem(PICKER_COLLAPSED, was ? "0" : "1");
+      return !was;
+    });
   const routed = [
     settings.processes.length > 0 ? t("count.apps", { n: settings.processes.length }) : null,
     settings.domains.length > 0 ? t("count.domains", { n: settings.domains.length }) : null,
@@ -90,13 +107,18 @@ export function ConnectionCard({ status, busy, onToggle, onEditServer }: {
                 : "bg-fg-muted/40",
           ].join(" ")}
         />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0">
           <p className="text-[15px] leading-5 font-medium text-fg" title={summary}>{label}</p>
           <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs leading-4 text-fg-muted">
             {server ? (
-              <button type="button" onClick={onEditServer}
-                title={`${server.address}:${server.port}`}
-                className="min-w-0 truncate rounded transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+              <button type="button"
+                onClick={canPick ? togglePicker : onEditServer}
+                title={canPick ? t("picker.toggle") : `${server.address}:${server.port}`}
+                className={cn(
+                  "min-w-0 truncate rounded transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                  picking && "text-fg",
+                )}>
+                {flagOf(server) ? <span className="mr-1.5" aria-hidden>{flagOf(server)}</span> : null}
                 {serverName}
               </button>
             ) : (
@@ -105,6 +127,24 @@ export function ConnectionCard({ status, busy, onToggle, onEditServer }: {
             {server && running ? <Latency /> : null}
           </p>
         </div>
+        {canPick ? (
+          // Spans both lines of the status block, so it reads as "more servers".
+          <button
+            type="button"
+            onClick={togglePicker}
+            aria-expanded={picking}
+            aria-label={t("picker.toggle")}
+            title={t("picker.toggle")}
+            className={cn(
+              "grid size-8 shrink-0 place-items-center rounded-full transition-colors",
+              "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+              picking ? "bg-selected text-fg" : "bg-bg-elevated text-fg-muted hover:bg-selected hover:text-fg",
+            )}
+          >
+            <ChevronDown className={cn("h-4 w-4 transition-transform duration-200", picking && "rotate-180")} />
+          </button>
+        ) : null}
+        <span className="flex-1" aria-hidden />
         {server ? (
           <Switch
             checked={requested}
@@ -116,6 +156,16 @@ export function ConnectionCard({ status, busy, onToggle, onEditServer }: {
           <Button size="sm" onClick={onEditServer}>{t("server.setup")}</Button>
         )}
       </div>
+
+      {canPick && server ? (
+        <ServerPicker
+          open={picking}
+          servers={choices}
+          current={server}
+          switching={switching}
+          onSelect={onSelectServer}
+        />
+      ) : null}
 
       {warning ? (
         <p className="border-t border-border px-4 py-2.5 text-xs text-warn">{warning}</p>

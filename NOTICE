@@ -41,3 +41,10 @@ https://github.com/XTLS/Xray-core/tree/v26.11.9
 
 The bundled Xray binary is obtained unmodified from upstream releases by
 scripts/fetch-core.mjs, which checks it against the published SHA2-256 digest.
+
+Bundled font: Twemoji Country Flags (src/assets/fonts/TwemojiCountryFlags.woff2)
+Flag artwork from Twemoji, https://github.com/twitter/twemoji, by Twitter, Inc.
+and other contributors, used under CC BY 4.0:
+https://creativecommons.org/licenses/by/4.0/
+The font is packaged by https://github.com/talkjs/country-flag-emoji-polyfill
+(MIT). The artwork is unmodified.

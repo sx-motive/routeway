@@ -161,13 +161,28 @@ pub fn outbound(server: &Server) -> Value {
     })
 }
 
+/// Xray prints a banner and a "started" notice on every launch; the core log
+/// only needs its warnings, errors and a failed start.
+pub fn worth_logging(line: &str) -> bool {
+    let line = line.trim();
+    if line.contains("[Warning]") {
+        return !(line.contains("core: Xray") && line.ends_with("started"));
+    }
+    line.contains("[Error]") || line.starts_with("Failed to start")
+}
+
 pub fn build_config(settings: &Settings) -> Result<Value, String> {
     let server = settings
         .server
         .as_ref()
         .ok_or_else(|| t!("err.no_server"))?;
     Ok(json!({
-        "log": { "loglevel": if settings.verbose_log { "info" } else { "warning" } },
+        // Without "access": "none" Xray logs every connection to stdout; sing-box
+        // already reports connections, and verbosely only when asked to.
+        "log": {
+            "loglevel": if settings.verbose_log { "info" } else { "warning" },
+            "access": "none"
+        },
         "inbounds": [{
             "tag": "in",
             "protocol": "socks",
@@ -235,6 +250,18 @@ mod tests {
         assert_eq!(cfg["inbounds"][0]["listen"], "127.0.0.1");
         assert_eq!(cfg["inbounds"][0]["port"].as_u64().unwrap(), settings.listen_port as u64 + 3);
         assert_eq!(cfg["inbounds"][0]["protocol"], "socks");
+        assert_eq!(cfg["log"]["access"], "none");
+    }
+
+    #[test]
+    fn only_problems_reach_the_core_log() {
+        assert!(!worth_logging("Xray 26.11.9 (Xray, Penetrates Everything.) 67a4a3d (go1.27.3 windows/amd64)"));
+        assert!(!worth_logging("A unified platform for anti-censorship."));
+        assert!(!worth_logging("2026/12/09 11:32:19.432875 [Info] infra/conf/serial: Reading config: &{Name:xray.json}"));
+        assert!(!worth_logging("2026/12/09 11:32:19.434429 [Warning] core: Xray 26.11.9 started"));
+        assert!(worth_logging("2026/12/09 11:40:00.000000 [Warning] [123] app/proxyman/outbound: failed to process outbound traffic"));
+        assert!(worth_logging("2026/12/09 11:40:00.000000 [Error] transport/internet: dial failed"));
+        assert!(worth_logging("Failed to start: main: failed to load config files"));
     }
 }
 

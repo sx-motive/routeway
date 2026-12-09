@@ -132,6 +132,9 @@ export const en = {
   "server.updated": "updated {time}",
   "server.count": "{n} servers",
   "server.manualHint": "Saving a server by hand turns the subscription off",
+  "picker.title": "Servers · {n}",
+  "picker.measure": "Check latency",
+  "picker.toggle": "Choose a server",
 
 
   "health.down": "No response",

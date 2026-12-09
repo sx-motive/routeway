@@ -4,7 +4,7 @@ import { Button } from "./ui/button";
 import { Field, Input } from "./ui/input";
 import { Card } from "./ui/card";
 import { NumericInput } from "./ui/numeric-input";
-import { emptyServer, sameEntry, transportOf, type Server, type Subscription } from "../lib/vless";
+import { displayName, emptyServer, flagOf, sameEntry, transportOf, type Server, type Subscription } from "../lib/vless";
 import { parseLink, refreshSubscription, setSubscription, type Status } from "../lib/ipc";
 import { cn } from "../lib/utils";
 import { useI18n } from "../i18n";
@@ -125,9 +125,10 @@ export function ServerCard({ server, subscription, onSelect, onSaveManual, onSta
                 )}
               >
                 <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-                  {active ? <Check className="h-3.5 w-3.5 text-accent" /> : null}
+                  {active ? <Check className="h-4 w-4 text-ok" strokeWidth={2.5} /> : null}
                 </span>
-                <span className={cn("truncate text-sm", active ? "text-fg" : "text-fg-muted")}>{entry.label}</span>
+                <span className="w-5 shrink-0 text-center text-[15px] leading-none" aria-hidden>{flagOf(entry)}</span>
+                <span className={cn("truncate text-sm", active ? "text-fg" : "text-fg-muted")}>{displayName(entry)}</span>
                 <span className="ml-auto shrink-0 rounded-full bg-bg-elevated px-2 py-0.5 text-[10px] tracking-wider text-fg-muted uppercase">
                   {transportOf(entry)}
                 </span>

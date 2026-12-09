@@ -127,6 +127,9 @@ export const zh: Dict = {
   "server.updated": "更新于 {time}",
   "server.count": "{n} 个服务器",
   "server.manualHint": "手动保存服务器将停用订阅",
+  "picker.title": "服务器 · {n}",
+  "picker.measure": "测试延迟",
+  "picker.toggle": "选择服务器",
 
 
   "health.down": "无响应",

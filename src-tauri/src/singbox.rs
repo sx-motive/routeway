@@ -5,6 +5,21 @@ use crate::settings::Settings;
 /// Executable name of the bundled Xray core, as the OS reports it.
 pub const XRAY_PROCESS: &str = if cfg!(windows) { "xray.exe" } else { "xray" };
 
+/// IP addresses of the current server and every subscription server, as
+/// host prefixes. Hostnames are left to the process rule.
+fn server_addresses(settings: &Settings) -> Vec<String> {
+    let subscription = settings.subscription.iter().flat_map(|s| s.servers.iter());
+    let mut seen = std::collections::HashSet::new();
+    settings
+        .server
+        .iter()
+        .chain(subscription)
+        .filter_map(|s| s.address.trim().parse::<std::net::IpAddr>().ok())
+        .filter(|ip| seen.insert(*ip))
+        .map(|ip| format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 }))
+        .collect()
+}
+
 /// Builds a sing-box 1.14 config implementing selective or route-all routing,
 /// with always-direct domain exceptions in either mode.
 ///
@@ -124,11 +139,12 @@ pub fn build_config(settings: &Settings) -> Result<Value, String> {
             "strict_route": false,
             "stack": "mixed"
         });
-        // Keep the server's address out of the tunnel's routes altogether, so
-        // Xray reaches it directly even before process matching kicks in.
-        if let Ok(ip) = server.address.trim().parse::<std::net::IpAddr>() {
-            let prefix = if ip.is_ipv4() { 32 } else { 128 };
-            tun["route_exclude_address"] = json!([format!("{ip}/{prefix}")]);
+        // Keep server addresses out of the tunnel's routes altogether: Xray
+        // reaches the current one directly even before process matching kicks
+        // in, and latency checks of the others measure the real network.
+        let excluded = server_addresses(settings);
+        if !excluded.is_empty() {
+            tun["route_exclude_address"] = json!(excluded);
         }
         inbounds.push(tun);
     }
@@ -285,6 +301,18 @@ mod tests {
         let cfg = build_config(&settings).unwrap();
         let tun = cfg["inbounds"].as_array().unwrap().iter().find(|i| i["type"] == "tun").unwrap();
         assert_eq!(tun["route_exclude_address"][0], "203.0.113.10/32");
+
+        let mut other = settings.server.clone().unwrap();
+        other.address = "198.51.100.5".into();
+        let mut named = other.clone();
+        named.address = "edge.example.com".into();
+        settings.subscription = Some(crate::settings::Subscription {
+            servers: vec![settings.server.clone().unwrap(), other, named],
+            ..Default::default()
+        });
+        let cfg = build_config(&settings).unwrap();
+        let tun = cfg["inbounds"].as_array().unwrap().iter().find(|i| i["type"] == "tun").unwrap();
+        assert_eq!(tun["route_exclude_address"], serde_json::json!(["203.0.113.10/32", "198.51.100.5/32"]));
         let rules = cfg["route"]["rules"].as_array().unwrap();
         let xray = rules
             .iter()
